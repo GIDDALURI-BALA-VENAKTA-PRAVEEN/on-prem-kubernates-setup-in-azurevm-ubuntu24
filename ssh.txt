@@ -1,0 +1,33 @@
+#!/bin/bash
+
+# Set ubuntu password
+echo "ubuntu:Login%12345" | sudo chpasswd
+
+# Find and replace ALL PasswordAuthentication no in /etc/ssh
+sudo grep -Rl "PasswordAuthentication no" /etc/ssh | sudo xargs sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g'
+sudo grep -Rl "#PasswordAuthentication no" /etc/ssh | sudo xargs sed -i 's/#PasswordAuthentication no/PasswordAuthentication yes/g'
+
+# Ensure PAM is enabled
+sudo sed -i 's/^#UsePAM no/UsePAM yes/' /etc/ssh/sshd_config
+sudo sed -i 's/^UsePAM no/UsePAM yes/' /etc/ssh/sshd_config
+
+# Restart SSH service
+sudo systemctl restart sshd
+
+
+
+===============
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+pydantic>=2.5.0
+pydantic-settings>=2.1.0
+python-multipart>=0.0.6
+httpx>=0.25.0
+boto3>=1.34.0
+botocore>=1.34.0
+loguru>=0.7.0
+
+
+
+
+https://drive.google.com/drive/folders/18Jkrg-5BpEnewxGtt_xZ99y-QNIW_8HN

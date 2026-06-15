@@ -1,0 +1,15 @@
+How it flows:
+
+Event capture — AWS services (EC2, RDS, S3, Lambda, IAM, VPC) emit API calls that CloudTrail logs. EventBridge rules filter for CreateResource and DeleteResource events.
+Processing & storage — A Lambda function is triggered per event, normalizes the data (resource name, type, action, timestamp, region, user/role), and writes it to DynamoDB. All Lambda invocations log to CloudWatch for error tracking.
+Weekly report — An EventBridge Scheduler cron job fires every Monday morning. It triggers a second Lambda that queries DynamoDB for the previous week's events (Mon–Sun), generates a formatted HTML email, and sends it via Amazon SES to configured recipients.
+IAM — A least-privilege IAM execution role governs Lambda's access to DynamoDB, SES, and CloudWatch.
+
+Suggested implementation order:
+
+Enable CloudTrail with S3 + CloudWatch Logs delivery
+Create EventBridge rule with pattern matching CreateResource/DeleteResource event names
+Deploy event processor Lambda with DynamoDB write permissions
+Set up DynamoDB table (partition key: resourceType, sort key: timestamp)
+Deploy report Lambda + EventBridge cron rule (cron(0 6 ? * MON *))
+Verify SES sender domain and configure recipient list

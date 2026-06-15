@@ -1,0 +1,15 @@
+
+$tenantId = ""
+$clientId = ""
+$clientSecret = ""
+
+$encodedSecret = [System.Net.WebUtility]::UrlEncode($clientSecret)
+
+$body = "client_id=$clientId&client_secret=$encodedSecret&scope=https://api.fabric.microsoft.com/.default&grant_type=client_credentials"
+
+$response = Invoke-RestMethod -Method Post `
+    -Uri "https://login.microsoftonline.com/$tenantId/oauth2/v2.0/token" `
+    -ContentType "application/x-www-form-urlencoded" `
+    -Body $body
+
+$response.access_token

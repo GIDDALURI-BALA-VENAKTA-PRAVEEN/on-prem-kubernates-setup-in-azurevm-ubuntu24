@@ -1,0 +1,172 @@
+Let me confirm a couple of details in your backend (the port it binds and how it reads config) so the compose file and ALB health check are exactly right.Confirmed: the app binds `0.0.0.0:8000` and health is at `/health`. One thing to fix — the current Dockerfile launches the dev server (`reload=True`), which you don't want in production. I'll give you a corrected Dockerfile plus a backend-only compose file and the full ALB setup.
+
+Here's the complete EC2 + Docker + ALB runbook.
+
+## Step 1 — Launch the EC2 instance
+
+In the EC2 console: launch an **Ubuntu Server 24.04 LTS** instance (t3.small or larger). For now allow SSH (port 22) from your IP, and **port 8000 from anywhere** temporarily so you can test directly — we'll lock that down to the ALB later.
+
+Best practice for AWS access: instead of putting AWS keys in a file, attach an **IAM role** to the instance. Create a role (trusted entity: EC2) with a DynamoDB policy and attach it under **Actions → Security → Modify IAM role**. boto3 then picks up credentials automatically — no keys on disk.
+
+## Step 2 — Install Docker + Compose on Ubuntu 24
+
+SSH in (`ssh ubuntu@<public-ip>`), then run:
+
+```bash
+# Base packages
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl unzip
+
+# Add Docker's official APT repo
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+# Install Docker Engine + Compose plugin
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+# Run docker without sudo
+sudo usermod -aG docker $USER
+newgrp docker
+
+# Verify
+docker --version
+docker compose version
+```
+
+## Step 3 — Get the backend code onto the instance
+
+Upload your backend zip (from your laptop) and unzip it:
+
+```bash
+# From your LOCAL machine:
+scp chryselys-pandora-backend.zip ubuntu@<public-ip>:~
+
+# Back on the EC2 instance:
+unzip chryselys-pandora-backend.zip
+cd chryselys-pandora-backend
+```
+
+## Step 4 — The Dockerfile (production-corrected)
+
+Replace the `Dockerfile` in the backend folder with this — the only change is the final `CMD`, which runs uvicorn **without reload**:
+
+```dockerfile
+# ---- Pandora Backend (FastAPI) ----
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY src/ ./src/
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD python -c "import urllib.request,sys; sys.exit(0) if urllib.request.urlopen('http://127.0.0.1:8000/health').status==200 else sys.exit(1)"
+
+# Production launch (no reload). --app-dir makes `app.main` importable.
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--app-dir", "src", "--workers", "2"]
+```
+
+## Step 5 — Create `.env`
+
+In the backend folder, create a file named `.env`:
+
+```bash
+cat > .env <<'EOF'
+AWS_REGION=us-east-1
+ENVIRONMENT=production
+DEBUG=false
+
+# Set this to your Amplify frontend URL so the browser can call the API.
+# Must be valid JSON list. Use ["*"] only for quick testing.
+CORS_ORIGINS=["https://staging.dnbhgrww1qfdd.amplifyapp.com"]
+
+BIOSIMILARS_TABLE=pandora_news_monitoring_biosimilars_dev
+GLOBAL_GENERICS_TABLE=pandora_news_monitoring_global_generics_dev
+US_NEWS_TABLE=pandora_news_monitoring_us_news_dev
+GLP1_TABLE=pandora_news_monitoring_glp1_dev
+ANTI_INFECTIVES_TABLE=pandora_news_monitoring_anti_infectives_dev
+EOF
+```
+
+If you did **not** attach an IAM role in Step 1, also add `AWS_ACCESS_KEY_ID=...` and `AWS_SECRET_ACCESS_KEY=...` here (the IAM role approach is better — no keys on disk).
+
+Note on CORS: the app defaults to `allow_origins=["*"]` **with** credentials enabled, which browsers reject. Setting `CORS_ORIGINS` to your real frontend URL fixes that for live use.
+
+## Step 6 — `docker-compose.yml` (backend only)
+
+Create this file in the backend folder:
+
+```yaml
+services:
+  backend:
+    build: .
+    image: pandora-backend:latest
+    container_name: pandora-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+```
+
+## Step 7 — Build and run
+
+```bash
+docker compose up -d --build      # build image + start in background
+docker compose ps                 # should show "running (healthy)" after ~20s
+docker compose logs -f            # watch logs (Ctrl+C to stop watching)
+```
+
+Test it directly:
+
+```bash
+curl http://localhost:8000/health
+```
+
+You should get a healthy JSON response. From your browser, `http://<ec2-public-ip>:8000/docs` should load Swagger. If that works, the container is good — now put the ALB in front.
+
+Useful later: `docker compose restart`, `docker compose down` (stop), `docker compose up -d --build` (redeploy after code changes).
+
+## Step 8 — ALB setup (console)
+
+**8a. Target group**
+1. EC2 console → **Target groups** → **Create target group**.
+2. Target type: **Instances**. Protocol **HTTP**, **Port 8000**. Pick your VPC.
+3. **Health checks** → Protocol HTTP, **Path `/health`**. (Advanced: success codes 200.)
+4. **Next** → select your EC2 instance → **Include as pending** → **Create target group**.
+
+**8b. Load balancer**
+1. EC2 console → **Load Balancers** → **Create load balancer** → **Application Load Balancer**.
+2. Name it, scheme **Internet-facing**, IP type IPv4.
+3. **Network mapping**: select at least two subnets (two AZs).
+4. **Security group**: create/select an ALB SG that allows inbound **80** (and **443** if using HTTPS) from `0.0.0.0/0`.
+5. **Listeners**: HTTP :80 → **forward to** the target group from 8a. (For HTTPS, add a :443 listener with an ACM certificate, and redirect :80 → :443.)
+6. **Create load balancer**, then wait until its state is **Active**.
+
+**8c. Lock down the security groups**
+1. Edit the **EC2 instance's** security group: inbound rule → **Custom TCP, port 8000, Source = the ALB's security group** (not 0.0.0.0). Remove the temporary open-to-world 8000 rule.
+2. This means only the ALB can reach the app on 8000; the public reaches the app only through the ALB.
+
+**8d. Verify**
+- Copy the ALB's **DNS name** (e.g. `pandora-alb-123.us-east-1.elb.amazonaws.com`).
+- Open `http://<alb-dns-name>/health` and `http://<alb-dns-name>/docs`.
+- In the target group, the instance should show **healthy**. If it shows **unhealthy**, the health check path or the SG rule (port 8000 from the ALB SG) is the usual cause.
+
+**8e. (Optional) DNS** — In Route 53 (or GoDaddy), point `api.yourdomain.com` at the ALB. With Route 53 use an **A / Alias** record to the ALB; with GoDaddy use a CNAME to the ALB DNS name. Then add the 443 listener + ACM cert for HTTPS.
+
+---
+
+Once the ALB is serving the API over HTTPS at a public hostname, set that URL as `NEXT_PUBLIC_API_BASE_URL` in Amplify and add it to `CORS_ORIGINS` here, and your deployed frontend can talk to real data.
+
+Want me to bundle the corrected `Dockerfile` and the backend-only `docker-compose.yml` into your backend folder and hand you back a ready-to-upload zip, so you can `scp` it straight to the instance without editing anything?

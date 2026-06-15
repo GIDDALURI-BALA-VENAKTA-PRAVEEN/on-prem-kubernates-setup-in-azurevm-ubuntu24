@@ -1,0 +1,230 @@
+Below is a **good starter Azure DevOps YAML pipeline for Microsoft Fabric CI + PR validation**.
+
+Important point first: if your repo is **Azure Repos Git**, **YAML `pr:` triggers are not used for PR validation**. In Azure Repos, PR validation is normally done by attaching this pipeline as a **Build Validation branch policy** on `main`, `uat`, or `dev`. Also, path filters in Azure Pipelines are case-sensitive. ([Microsoft Learn][1])
+
+Microsoft Fabric Git items are stored **one item per folder**, and different item types have different files. For example, notebooks are stored as `.py`, reports include `definition.pbir` and `report.json`, semantic models include `definition.pbism`, and Fabric system metadata is commonly stored as `.platform` in version 2. ([Microsoft Learn][2])
+
+## `azure-pipelines-fabric-ci.yml`
+
+```yaml
+trigger:
+  branches:
+    include:
+      - dev
+      - uat
+      - main
+  paths:
+    include:
+      - '*'
+      - '**/*'
+
+# For Azure Repos Git, PR validation should be configured
+# from Branch Policies -> Build Validation.
+pr: none
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  pythonVersion: '3.11'
+
+stages:
+- stage: Fabric_CI_Validation
+  displayName: 'Microsoft Fabric CI Validation'
+  jobs:
+  - job: Validate_Fabric_Files
+    displayName: 'Validate Fabric repository structure and files'
+    steps:
+    - checkout: self
+      fetchDepth: 0
+
+    - task: UsePythonVersion@0
+      displayName: 'Use Python $(pythonVersion)'
+      inputs:
+        versionSpec: '$(pythonVersion)'
+
+    - script: |
+        python -m pip install --upgrade pip
+      displayName: 'Upgrade pip'
+
+    - script: |
+        echo "Listing repository content..."
+        find . -maxdepth 3 -type f | sort
+      displayName: 'List repository files'
+
+    - script: |
+        echo "Checking for Fabric item files..."
+        report_count=$(find . -type f -name "report.json" | wc -l)
+        pbir_count=$(find . -type f -name "definition.pbir" | wc -l)
+        pbism_count=$(find . -type f -name "definition.pbism" | wc -l)
+        platform_count=$(find . -type f -name ".platform" | wc -l)
+        notebook_py_count=$(find . -type f -name "*.py" | wc -l)
+        item_meta_count=$(find . -type f -name "item.metadata.json" | wc -l)
+        item_cfg_count=$(find . -type f -name "item.config.json" | wc -l)
+
+        echo "report.json files: $report_count"
+        echo "definition.pbir files: $pbir_count"
+        echo "definition.pbism files: $pbism_count"
+        echo ".platform files: $platform_count"
+        echo "*.py files: $notebook_py_count"
+        echo "item.metadata.json files: $item_meta_count"
+        echo "item.config.json files: $item_cfg_count"
+
+        total=$((report_count + pbir_count + pbism_count + platform_count + notebook_py_count + item_meta_count + item_cfg_count))
+
+        if [ "$total" -eq 0 ]; then
+          echo "##vso[task.logissue type=error]No Microsoft Fabric item files were found in this repo."
+          exit 1
+        fi
+      displayName: 'Detect Fabric artifacts'
+
+    - script: |
+        echo "Validating JSON files..."
+        python << 'PY'
+        import json
+        import os
+        import sys
+
+        json_files = []
+        for root, dirs, files in os.walk("."):
+            for f in files:
+                if f.endswith(".json") or f in ("definition.pbir", "definition.pbism", ".platform"):
+                    json_files.append(os.path.join(root, f))
+
+        failed = False
+
+        for path in sorted(json_files):
+            try:
+                with open(path, "r", encoding="utf-8") as fp:
+                    json.load(fp)
+                print(f"VALID JSON: {path}")
+            except Exception as e:
+                print(f"INVALID JSON: {path} -> {e}")
+                failed = True
+
+        if failed:
+            sys.exit(1)
+        PY
+      displayName: 'Validate JSON-based Fabric files'
+
+    - script: |
+        echo "Checking Python syntax for Fabric notebooks / functions..."
+        python << 'PY'
+        import os
+        import py_compile
+        import sys
+
+        failed = False
+
+        for root, dirs, files in os.walk("."):
+            for f in files:
+                if f.endswith(".py"):
+                    path = os.path.join(root, f)
+                    try:
+                        py_compile.compile(path, doraise=True)
+                        print(f"VALID PYTHON: {path}")
+                    except Exception as e:
+                        print(f"INVALID PYTHON: {path} -> {e}")
+                        failed = True
+
+        if failed:
+            sys.exit(1)
+        PY
+      displayName: 'Validate Python syntax'
+
+    - script: |
+        echo "Checking required Fabric file pairs for report folders..."
+        python << 'PY'
+        import os
+        import sys
+
+        failed = False
+
+        for root, dirs, files in os.walk("."):
+            files_set = set(files)
+
+            # Report folder check
+            if "report.json" in files_set and "definition.pbir" not in files_set:
+                print(f"ERROR: report.json exists but definition.pbir missing in {root}")
+                failed = True
+
+            # Legacy v1 check
+            if "item.metadata.json" in files_set and "item.config.json" not in files_set:
+                print(f"ERROR: item.metadata.json exists but item.config.json missing in {root}")
+                failed = True
+
+        if failed:
+            sys.exit(1)
+        PY
+      displayName: 'Validate basic Fabric folder consistency'
+
+    - script: |
+        echo "Fabric CI validation completed successfully."
+      displayName: 'CI validation summary'
+```
+
+## What this pipeline does
+
+In lame language:
+
+* **Checks out your Fabric repo**
+* **Looks for Fabric files**
+* **Validates JSON files**
+* **Validates Python notebook files**
+* **Checks some basic folder/file rules**
+* **Fails the pipeline if something is broken**
+
+## How to use it for PRs in Azure DevOps
+
+Because Azure Repos PR validation is done with **branch policies**, do this:
+
+1. Save the file in repo, for example:
+   `/.azuredevops/azure-pipelines-fabric-ci.yml`
+2. Go to **Azure DevOps → Pipelines → New Pipeline**
+3. Select your repo and choose this YAML file
+4. Create the pipeline
+5. Go to **Repos → Branches**
+6. On `main` or `uat`, click **Branch policies**
+7. Under **Build validation**, add this pipeline
+8. Make it **Required**
+
+That is the real PR check flow for Azure Repos. ([Microsoft Learn][1])
+
+## Very simple flow
+
+```text
+Developer changes Fabric item
+        |
+        v
+Push code to dev branch
+        |
+        v
+Azure DevOps CI pipeline runs
+        |
+        +--> Check Fabric files exist
+        +--> Validate JSON files
+        +--> Validate notebook Python syntax
+        +--> Validate folder consistency
+        |
+        v
+Pass / Fail
+        |
+        v
+PR to main/uat
+        |
+        v
+Branch policy runs same pipeline
+        |
+        v
+If successful -> PR can be completed
+```
+
+## Small improvement you can add next
+
+After this CI pipeline, the next step is usually a **CD pipeline** that deploys Fabric items to another workspace using Fabric CI/CD tooling or Fabric APIs. Microsoft’s Fabric CI/CD docs show Azure DevOps-based deployment patterns for that. ([Microsoft Learn][3])
+
+I can make the **next file also**: a **full Microsoft Fabric CI/CD YAML with stages for Dev, UAT, Prod**.
+
+[1]: https://learn.microsoft.com/en-us/azure/devops/pipelines/yaml-schema/pr?view=azure-pipelines "pr definition | Microsoft Learn"
+[2]: https://learn.microsoft.com/en-us/fabric/cicd/git-integration/source-code-format "Git source code format - Microsoft Fabric | Microsoft Learn"
+[3]: https://learn.microsoft.com/en-us/fabric/cicd/tutorial-fabric-cicd-azure-devops "Tutorial - CI/CD for Microsoft Fabric Using Azure DevOps & the `fabric-cicd` Python Package - Microsoft Fabric | Microsoft Learn"

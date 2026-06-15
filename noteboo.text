@@ -1,0 +1,98 @@
+# ==========================================
+# STEP 1: JWT TOKEN
+# ==========================================
+
+access_token = "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiIsIng1dCI6IlUxc1g4WUZIUzdaNlZsN1ZITEl6VGVqYnZqMCIsImtpZCI6IlUxc1g4WUZIUzdaNlZsN1ZITEl6VGVqYnZqMCJ9.eyJhdWQiOiJodHRwczovL2FwaS5mYWJyaWMubWljcm9zb2Z0LmNvbSIsImlzcyI6Imh0dHBzOi8vc3RzLndpbmRvd3MubmV0L2RlNjFlNjFiLWYxMWUtNDhmZC1iYzEzLWRkMzQ4MzRkZjhjNy8iLCJpYXQiOjE3NzYxNTQxMzIsIm5iZiI6MTc3NjE1NDEzMiwiZXhwIjoxNzc2MTU4MDMyLCJhaW8iOiJBU1FBMi84YkFBQUFVUU9kUUxxejIrQ2JhVWZGaVVGdk1zTUNNTHN4ayt0cDQzNm0xWjF3bG1FPSIsImFwcGlkIjoiYzA1NTE5MjEtYTk2Yy00YmQ0LWI4M2YtMzRmZDBmNmNhZmJkIiwiYXBwaWRhY3IiOiIxIiwiaWRwIjoiaHR0cHM6Ly9zdHMud2luZG93cy5uZXQvZGU2MWU2MWItZjExZS00OGZkLWJjMTMtZGQzNDgzNGRmOGM3LyIsImlkdHlwIjoiYXBwIiwib2lkIjoiOTA4NjFjMjctMTJmYS00MGVlLTliM2EtMTdlNmNjZGJmMjkxIiwicmgiOiIxLkFiNEFHLVpoM2g3eF9VaThFOTAwZzAzNHh3a0FBQUFBQUFBQXdBQUFBQUFBQUFBQUFBQy1BQS4iLCJzdWIiOiI5MDg2MWMyNy0xMmZhLTQwZWUtOWIzYS0xN2U2Y2NkYmYyOTEiLCJ0aWQiOiJkZTYxZTYxYi1mMTFlLTQ4ZmQtYmMxMy1kZDM0ODM0ZGY4YzciLCJ1dGkiOiJzQzJIcjFrbDBrdUFLNjZfZDhjQ0FBIiwidmVyIjoiMS4wIiwieG1zX2FjdF9mY3QiOiIzIDkiLCJ4bXNfZnRkIjoiTWw2YzgzaG5yWWR6UjZWQ3JrZlJ4QUhONHg4SzdJN2o3c1VHQXhVczVoWUJhMjl5WldGalpXNTBjbUZzTFdSemJYTSIsInhtc19pZHJlbCI6IjcgOCIsInhtc19yZCI6IjAuNDJMallCSmkyc2NvSk1MQkxpVEFaUjJwX2F4OHBzdkd3MWFwMzVRelZ3dUpjSEFLQ1h3MnpPbmFXTzNrdmEza1czUEViaTBqSVJFT0RpRUJUZ1lJT0FDbGhVUTR1SVVFOXFrcmZpam5rbC1kcGZ4LWM4WDZWMElBIiwieG1zX3N1Yl9mY3QiOiIzIDkifQ.Exo65xJ21zkbsab-5USyLC8tri_1qVMrzRThAbwkz2R7JORRKpMNDXl1QXKaJsiNqzg1ItY2yju-4KnfUFo66uF9B9zPGfVzpTzykFk_fEoVIH3g5dJ7OFuXxRQPBfS7N3RTLa5cwMKxYhdZP0OoHqG1j7nOg3XRpUpQEDI-Ij7oS_Sgig6SeTfkBNQWT6Aan2kF9nvT825N_JJTxjKrqpZ1tycC7GC9MOv7kWEH1K08MQUpyXa5gEUfg39k2tdwA_68iaDCleWTdU0MhojCxKeAKOuXumbxKKILlLrwiGKkPmxcvSAz4qoulay7maXPRwGzLVzQSvawlfCLb8hJtQ"
+
+import requests
+
+headers = {
+    "Authorization": f"Bearer {access_token}",
+    "Content-Type": "application/json"
+}
+
+
+# ==========================================
+# STEP 2: GET ALL WORKSPACES
+# ==========================================
+
+workspace_url = "https://api.fabric.microsoft.com/v1/workspaces"
+
+resp = requests.get(workspace_url, headers=headers)
+
+if resp.status_code != 200:
+    print("❌ Failed to fetch workspaces:", resp.text)
+    raise Exception("Auth / permission issue")
+
+workspaces = resp.json().get("value", [])
+
+print(f"\n✅ Total Workspaces Found: {len(workspaces)}\n")
+
+# Print all workspaces
+for ws in workspaces:
+    name = ws.get("displayName") or ws.get("name")
+    print(f"Workspace: {name} | ID: {ws['id']}")
+
+
+# ==========================================
+# STEP 3: PICK WORKSPACE (AUTO OR MANUAL)
+# ==========================================
+
+# OPTION 1: AUTO PICK BY NAME (case-insensitive)
+target_workspace_name = "MED-ENG-DEV"
+
+workspace_id = None
+
+for ws in workspaces:
+    name = ws.get("displayName") or ws.get("name")
+    
+    if name and name.strip().lower() == target_workspace_name.lower():
+        workspace_id = ws["id"]
+        break
+
+# OPTION 2: fallback → pick first workspace
+if not workspace_id and len(workspaces) > 0:
+    print("\n⚠️ Target workspace not found, using first workspace")
+    workspace_id = workspaces[0]["id"]
+
+print(f"\n✅ Using Workspace ID: {workspace_id}")
+
+
+# ==========================================
+# STEP 4: LIST ALL ITEMS IN WORKSPACE
+# ==========================================
+
+items_url = f"https://api.fabric.microsoft.com/v1/workspaces/{workspace_id}/items"
+
+resp = requests.get(items_url, headers=headers)
+
+if resp.status_code != 200:
+    print("❌ Failed to fetch items:", resp.text)
+    raise Exception("Item fetch failed")
+
+items = resp.json().get("value", [])
+
+print(f"\n📦 Total Items: {len(items)}\n")
+
+for item in items:
+    print(f"{item['type']} | {item['displayName']} | {item['id']}")
+
+
+# ==========================================
+# STEP 5: FILTER PIPELINES
+# ==========================================
+
+print("\n🚀 Pipelines:")
+for item in items:
+    if item["type"] == "DataPipeline":
+        print(f"- {item['displayName']} ({item['id']})")
+
+
+# ==========================================
+# STEP 6: FILTER NOTEBOOKS
+# ==========================================
+
+print("\n📓 Notebooks:")
+for item in items:
+    if item["type"] == "Notebook":
+        print(f"- {item['displayName']} ({item['id']})")
